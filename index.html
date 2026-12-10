@@ -1140,6 +1140,9 @@ body{
 .custom-row .cs{ font-family:'JetBrains Mono',monospace; font-size:10.5px; color:var(--muted); margin-top:2px; }
 .custom-row .cd{ background:none; border:1px solid var(--line); color:var(--muted); border-radius:5px; padding:6px 10px; font-size:12px; cursor:pointer; }
 .add-actions{ display:flex; gap:8px; margin-top:12px; }
+.merge-opt{ display:flex; align-items:center; justify-content:center; gap:8px; margin:0 0 10px; font-family:'JetBrains Mono',monospace; font-size:12px; color:var(--ink); cursor:pointer; }
+.merge-opt input{ width:18px; height:18px; accent-color:var(--moss); }
+.merge-opt .mi{ color:var(--rust); font-weight:700; }
 </style>
 </head>
 <body>
@@ -1214,6 +1217,7 @@ body{
   <div class="delivery-list" id="deliveryList"></div>
   <div class="delivery-footer">
     <div class="delivery-total" id="deliveryTotal"></div>
+    <label class="merge-opt"><input type="checkbox" id="mergeDupes" checked> Additionner les références identiques <span class="mi" id="mergeInfo"></span></label>
     <div class="btn-row">
       <button class="btn-export" id="exportBtn">Exporter en Excel</button>
       <button class="btn-printbl" id="printBlBtn">Imprimer</button>
@@ -1482,6 +1486,10 @@ function renderDeliveryList(){
   const list = document.getElementById('deliveryList');
   const totalEl = document.getElementById('deliveryTotal');
   renderCartonFilter();
+  const dupCnt = new Map();
+  visibleCartLines().forEach(l => dupCnt.set(l.sku, (dupCnt.get(l.sku) || 0) + 1));
+  const dupN = [...dupCnt.values()].filter(n => n > 1).length;
+  document.getElementById('mergeInfo').textContent = dupN ? `(${dupN} en doublon)` : '';
   if(cart.length === 0){
     list.innerHTML = `<div class="delivery-empty">Aucun article scanné pour l'instant.<br>Scanne des codes-barres et valide les quantités pour les ajouter ici.</div>`;
     totalEl.textContent = '';
@@ -1646,10 +1654,12 @@ function printDeliveryNote(){
   if(lines.length === 0){ showToast('Aucun carton sélectionné'); return; }
   const ref = document.getElementById('deliveryRef').value.trim();
   const dateVal = document.getElementById('deliveryDate').value.trim() || new Date().toLocaleDateString('fr-FR');
-  const hasCarton = lines.some(c => c.carton);
-  lines.sort((a, b) => cartonCompare(a.carton, b.carton));
+  const merged = mergeEnabled();
+  const cartonNames = [...new Set(lines.map(l => l.carton).filter(Boolean))].sort(cartonCompare);
+  const hasCarton = !merged && lines.some(c => c.carton);
+  const src = merged ? mergeLines(lines) : lines.slice().sort((a, b) => cartonCompare(a.carton, b.carton));
   const byCarton = new Map();
-  lines.forEach(l => { if(!byCarton.has(l.carton)) byCarton.set(l.carton, []); byCarton.get(l.carton).push(l); });
+  src.forEach(l => { const k = merged ? '' : l.carton; if(!byCarton.has(k)) byCarton.set(k, []); byCarton.get(k).push(l); });
   let grand = 0;
   const sections = [...byCarton.entries()].map(([carton, ls]) => {
     const sub = ls.reduce((a, l) => a + l.qty, 0);
@@ -1665,9 +1675,9 @@ function printDeliveryNote(){
   const printArea = document.getElementById('printArea');
   printArea.innerHTML = `<div class="bl-print">
     <h1>Bon de livraison</h1>
-    <div class="bl-meta">${ref ? 'Réf. : ' + escapeHtml(ref) + ' · ' : ''}${escapeHtml(dateVal)}</div>
+    <div class="bl-meta">${ref ? 'Réf. : ' + escapeHtml(ref) + ' · ' : ''}${escapeHtml(dateVal)}${merged && cartonNames.length ? ' · Cartons : ' + escapeHtml(cartonNames.join(', ')) : ''}</div>
     ${sections}
-    <div class="bl-grand">Total : ${grand} unité(s)${hasCarton ? ' · ' + byCarton.size + ' carton(s)' : ''}</div>
+    <div class="bl-grand">Total : ${grand} unité(s)${hasCarton ? ' · ' + byCarton.size + ' carton(s)' : (merged && cartonNames.length ? ' · ' + cartonNames.length + ' carton(s)' : '')}</div>
   </div>`;
   // page A4 pour le bon de livraison (les etiquettes gardent leur format 54x25mm)
   const st = document.createElement('style');
@@ -1683,15 +1693,31 @@ function printDeliveryNote(){
   setTimeout(() => window.print(), 100);
 }
 
+function mergeEnabled(){
+  const el = document.getElementById('mergeDupes');
+  return !el || el.checked;
+}
+// une seule ligne par reference : les quantites de tous les cartons s'additionnent
+function mergeLines(lines){
+  const m = new Map();
+  lines.forEach(l => {
+    const g = m.get(l.sku);
+    if(g) g.qty += l.qty; else m.set(l.sku, { ...l, carton: '' });
+  });
+  return [...m.values()];
+}
+
 function exportExcel(){
   if(cart.length === 0) return;
   const ref = document.getElementById('deliveryRef').value.trim();
   const dateVal = document.getElementById('deliveryDate').value.trim() || new Date().toLocaleDateString('fr-FR');
   const lines = visibleCartLines().slice();
   if(lines.length === 0){ showToast('Aucun carton sélectionné'); return; }
-  const hasCarton = lines.some(c => c.carton);
-  if(hasCarton) lines.sort((a, b) => cartonCompare(a.carton, b.carton));
-  const rows = lines.map(c => {
+  const merged = mergeEnabled();
+  const outLines = merged ? mergeLines(lines) : lines;
+  const hasCarton = !merged && outLines.some(c => c.carton);
+  if(hasCarton) outLines.sort((a, b) => cartonCompare(a.carton, b.carton));
+  const rows = outLines.map(c => {
     const r = { 'SKU': c.sku, 'Quantité': c.qty };
     if(hasCarton) r['Carton'] = c.carton || '';
     return r;
@@ -2566,6 +2592,14 @@ document.getElementById('screenAdd').addEventListener('keydown', e => {
   const next = inputs[inputs.indexOf(e.target) + 1];
   if(next) next.focus();
 });
+
+(function(){
+  const el = document.getElementById('mergeDupes');
+  let v = '1';
+  try{ v = localStorage.getItem('sply_scan_merge_dupes') ?? '1'; }catch(e){}
+  el.checked = v !== '0';
+  el.addEventListener('change', () => { try{ localStorage.setItem('sply_scan_merge_dupes', el.checked ? '1' : '0'); }catch(e){} });
+})();
 </script>
 </body>
 </html>
